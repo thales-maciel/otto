@@ -10,10 +10,14 @@ K :: 5
 // sq_dist is the squared Euclidean distance between a query and a reference
 // vector over all N_LANES lanes.
 sq_dist :: #force_inline proc "contextless" (q: ^QVec, r: [^]i16) -> i64 {
+	// Square in i32 (diff <= +/-20000, square <= 4e8, fits i32) and widen to
+	// i64 only at the accumulate. AVX2 has no 64-bit integer multiply, so doing
+	// the multiply in i64 forces scalar imul; in i32 it vectorizes
+	// (vpmovsxwd + vpmulld + vpaddq) under -microarch:haswell.
 	acc: i64 = 0
 	#no_bounds_check for i in 0 ..< N_LANES {
-		d := i64(q[i]) - i64(r[i])
-		acc += d * d
+		d := i32(q[i]) - i32(r[i])
+		acc += i64(d * d)
 	}
 	return acc
 }
@@ -23,10 +27,10 @@ sq_dist :: #force_inline proc "contextless" (q: ^QVec, r: [^]i16) -> i64 {
 box_lb :: #force_inline proc "contextless" (q: ^QVec, lo, hi: ^[N_LANES]i16) -> i64 {
 	acc: i64 = 0
 	#no_bounds_check for i in 0 ..< N_LANES {
-		qi := i64(q[i])
+		qi := i32(q[i])
 		// branchless gap-to-box: 0 inside [lo,hi], else distance to the side
-		g := max(i64(lo[i]) - qi, qi - i64(hi[i]), 0)
-		acc += g * g
+		g := max(i32(lo[i]) - qi, qi - i32(hi[i]), 0)
+		acc += i64(g * g)
 	}
 	return acc
 }
