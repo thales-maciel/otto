@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: dev-2026-05
+
+      - name: Unit + property tests
+        run: odin test src
+
+      - name: Build (Haswell target, as deployed)
+        run: |
+          mkdir -p bin
+          FLAGS="-o:speed -no-bounds-check -disable-assert -microarch:haswell"
+          odin build cmd/server      -out:bin/otto-server $FLAGS
+          odin build tools/preprocess -out:bin/preprocess  $FLAGS
+          odin build tools/verify     -out:bin/verify       $FLAGS
+          odin build tools/bench      -out:bin/bench         $FLAGS

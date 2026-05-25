@@ -1,0 +1,39 @@
+name: image
+
+# Builds the linux/amd64 image (self-contained Dockerfile compiles the binaries
+# and bakes the model) and pushes it to GHCR. Heavy, so it only runs on a tag
+# or manual dispatch — day-to-day pushes stay on the fast `ci` workflow.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch reference dataset into build context
+        run: make data
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/otto:latest
+            ghcr.io/${{ github.repository_owner }}/otto:${{ github.sha }}

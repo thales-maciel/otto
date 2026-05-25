@@ -1,0 +1,18 @@
+# build artifacts
+/bin/
+/build/
+*.bin
+model.bin
+
+# large reference dataset (fetched at build time, not vendored)
+/resources/references.json.gz
+
+# upstream contest spec + k6 harness, kept locally only
+/rinha-de-backend-2026/
+
+# misc
+.DS_Store
+*.o
+
+# local-only compose override
+docker-compose.override.yml
