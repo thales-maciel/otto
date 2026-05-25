@@ -23,7 +23,7 @@ import "core:strconv"
 HEADER_SIZE :: 64
 MAGIC :: u32(0x4F54544F) // "OTTO"
 VERSION :: u32(2)
-LEAF_SIZE :: 32 // max vectors per KD-tree leaf
+LEAF_SIZE :: #config(OTTO_LEAF_SIZE, 32) // max vectors per KD-tree leaf (build-time tunable)
 
 // KDNode is a fixed 80-byte POD stored directly in the buffer.
 // count != 0  => leaf: vectors are slots [lo, lo+count).

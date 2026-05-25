@@ -24,16 +24,27 @@ main :: proc() {
 		fmt.eprintfln("invalid port: %s", port_str)
 		os.exit(1)
 	}
+	workers, _ := strconv.parse_int(getenv_or("OTTO_WORKERS", "4"))
+	if workers < 1 {
+		workers = 1
+	}
 
 	m, ok := otto.model_open(model_path)
 	if !ok {
 		fmt.eprintfln("error: cannot open model %s", model_path)
 		os.exit(1)
 	}
-	fmt.printfln("otto: model %s (%d vectors, %d nodes) listening on :%d", model_path, m.n_total, m.n_nodes, port)
+	fmt.printfln(
+		"otto: model %s (%d vectors, %d nodes), %d workers, listening on :%d",
+		model_path,
+		m.n_total,
+		m.n_nodes,
+		workers,
+		port,
+	)
 
 	s := otto.server_make(&m)
-	otto.server_run(&s, u16(port))
+	otto.server_run(&s, u16(port), workers)
 }
 
 getenv_or :: proc(key, dflt: string) -> string {

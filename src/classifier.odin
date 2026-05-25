@@ -24,12 +24,8 @@ box_lb :: #force_inline proc "contextless" (q: ^QVec, lo, hi: ^[N_LANES]i16) -> 
 	acc: i64 = 0
 	#no_bounds_check for i in 0 ..< N_LANES {
 		qi := i64(q[i])
-		g: i64 = 0
-		if qi < i64(lo[i]) {
-			g = i64(lo[i]) - qi
-		} else if qi > i64(hi[i]) {
-			g = qi - i64(hi[i])
-		}
+		// branchless gap-to-box: 0 inside [lo,hi], else distance to the side
+		g := max(i64(lo[i]) - qi, qi - i64(hi[i]), 0)
 		acc += g * g
 	}
 	return acc

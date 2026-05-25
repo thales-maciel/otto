@@ -1,13 +1,18 @@
 package otto
 
-// A single-threaded epoll HTTP/1.1 server (keepalive, pipelining-tolerant). One
-// process == one event loop; the deployment runs two such processes behind
-// nginx, each pinned to a fraction of a CPU. The hot path parses the request in
-// place and writes one of 6 precomputed responses — no per-request allocation
-// or float formatting.
+// An epoll HTTP/1.1 server (keepalive, pipelining-tolerant). To avoid
+// head-of-line blocking — where one slow KD-tree query would stall every other
+// ready request on a single event loop — the server runs N worker threads, each
+// with its own SO_REUSEPORT listen socket and epoll instance. The kernel
+// load-balances connections across them. The model and the precomputed
+// responses are read-only, so workers share them without any locking.
+//
+// The hot path parses the request in place and writes one of 6 precomputed
+// responses — no per-request allocation or float formatting.
 
 import "core:fmt"
 import linux "core:sys/linux"
+import "core:thread"
 
 BUF_SIZE :: 16384 // per-connection buffer; requests are < 1 KB
 MAX_EVENTS :: 256
@@ -18,13 +23,22 @@ Conn :: struct {
 	len: int,
 }
 
+// Server holds everything that is read-only after startup and shared by all
+// worker threads.
 Server :: struct {
 	model:     ^Model,
 	responses: [6][]u8, // fraud_count 0..5 -> full HTTP response
 	ready:     []u8,
 	bad:       []u8,
 	notfound:  []u8,
-	conns:     [dynamic]^Conn, // indexed by fd
+}
+
+// Worker holds the per-thread mutable state.
+Worker :: struct {
+	server: ^Server,
+	port:   u16,
+	epfd:   linux.Fd,
+	conns:  [dynamic]^Conn, // indexed by fd
 }
 
 // server_make precomputes every response the server can ever emit.
@@ -60,35 +74,53 @@ build_response :: proc(status, ctype, body: string) -> []u8 {
 	return transmute([]u8)str
 }
 
-// server_run binds, listens, and runs the event loop forever.
-server_run :: proc(s: ^Server, port: u16) -> bool {
+// server_run spawns `workers` event loops (>=1) and runs one on the calling
+// thread. Never returns under normal operation.
+server_run :: proc(s: ^Server, port: u16, workers: int) -> bool {
+	n := max(workers, 1)
+	for i in 1 ..< n {
+		w := new(Worker)
+		w.server = s
+		w.port = port
+		thread.create_and_start_with_poly_data(w, worker_run)
+	}
+	main_worker := new(Worker)
+	main_worker.server = s
+	main_worker.port = port
+	worker_run(main_worker)
+	return true
+}
+
+worker_run :: proc(w: ^Worker) {
 	lfd, serr := linux.socket(.INET, .STREAM, {.NONBLOCK}, .TCP)
 	if serr != .NONE {
 		fmt.eprintfln("socket: %v", serr)
-		return false
+		return
 	}
 	one: i32 = 1
 	_ = linux.setsockopt_sock(lfd, linux.SOL_SOCKET, .REUSEADDR, &one)
+	_ = linux.setsockopt_sock(lfd, linux.SOL_SOCKET, .REUSEPORT, &one)
 
 	addr := linux.Sock_Addr_In {
 		sin_family = .INET,
-		sin_port   = u16be(port),
+		sin_port   = u16be(w.port),
 		sin_addr   = {0, 0, 0, 0},
 	}
 	if berr := linux.bind(lfd, &addr); berr != .NONE {
-		fmt.eprintfln("bind :%d: %v", port, berr)
-		return false
+		fmt.eprintfln("bind :%d: %v", w.port, berr)
+		return
 	}
 	if lerr := linux.listen(lfd, LISTEN_BACKLOG); lerr != .NONE {
 		fmt.eprintfln("listen: %v", lerr)
-		return false
+		return
 	}
 
 	epfd, eerr := linux.epoll_create1({})
 	if eerr != .NONE {
 		fmt.eprintfln("epoll_create1: %v", eerr)
-		return false
+		return
 	}
+	w.epfd = epfd
 	lev := linux.EPoll_Event {
 		events = {.IN},
 		data = {fd = lfd},
@@ -97,27 +129,27 @@ server_run :: proc(s: ^Server, port: u16) -> bool {
 
 	events: [MAX_EVENTS]linux.EPoll_Event
 	for {
-		n, werr := linux.epoll_wait(epfd, raw_data(events[:]), MAX_EVENTS, -1)
+		nev, werr := linux.epoll_wait(epfd, raw_data(events[:]), MAX_EVENTS, -1)
 		if werr != .NONE {
 			if werr == .EINTR {
 				continue
 			}
 			fmt.eprintfln("epoll_wait: %v", werr)
-			return false
+			return
 		}
-		for i in 0 ..< int(n) {
+		for i in 0 ..< int(nev) {
 			fd := events[i].data.fd
 			if fd == lfd {
-				accept_all(s, epfd, lfd)
+				accept_all(w, lfd)
 			} else {
-				on_readable(s, epfd, fd)
+				on_readable(w, fd)
 			}
 		}
 	}
 }
 
 @(private = "file")
-accept_all :: proc(s: ^Server, epfd, lfd: linux.Fd) {
+accept_all :: proc(w: ^Worker, lfd: linux.Fd) {
 	for {
 		addr: linux.Sock_Addr_In
 		cfd, err := linux.accept(lfd, &addr, {.NONBLOCK})
@@ -133,21 +165,21 @@ accept_all :: proc(s: ^Server, epfd, lfd: linux.Fd) {
 			events = {.IN},
 			data = {fd = cfd},
 		}
-		if linux.epoll_ctl(epfd, .ADD, cfd, &ev) != .NONE {
+		if linux.epoll_ctl(w.epfd, .ADD, cfd, &ev) != .NONE {
 			linux.close(cfd)
 			continue
 		}
-		c := get_conn(s, cfd)
+		c := get_conn(w, cfd)
 		c.len = 0
 	}
 }
 
 @(private = "file")
-on_readable :: proc(s: ^Server, epfd, fd: linux.Fd) {
-	c := get_conn(s, fd)
+on_readable :: proc(w: ^Worker, fd: linux.Fd) {
+	c := get_conn(w, fd)
 	for {
 		if c.len >= BUF_SIZE {
-			close_conn(s, epfd, fd) // request too large for our buffer
+			close_conn(w, fd) // request too large for our buffer
 			return
 		}
 		n, err := linux.read(fd, c.buf[c.len:])
@@ -155,12 +187,12 @@ on_readable :: proc(s: ^Server, epfd, fd: linux.Fd) {
 			return
 		}
 		if err != .NONE || n == 0 {
-			close_conn(s, epfd, fd)
+			close_conn(w, fd)
 			return
 		}
 		c.len += n
-		if !process_buffer(s, fd, c) {
-			close_conn(s, epfd, fd)
+		if !process_buffer(w.server, fd, c) {
+			close_conn(w, fd)
 			return
 		}
 	}
@@ -337,23 +369,23 @@ write_all :: proc(fd: linux.Fd, data: []u8) -> bool {
 }
 
 @(private = "file")
-get_conn :: proc(s: ^Server, fd: linux.Fd) -> ^Conn {
+get_conn :: proc(w: ^Worker, fd: linux.Fd) -> ^Conn {
 	idx := int(fd)
-	for len(s.conns) <= idx {
-		append(&s.conns, nil)
+	for len(w.conns) <= idx {
+		append(&w.conns, nil)
 	}
-	if s.conns[idx] == nil {
-		s.conns[idx] = new(Conn)
+	if w.conns[idx] == nil {
+		w.conns[idx] = new(Conn)
 	}
-	return s.conns[idx]
+	return w.conns[idx]
 }
 
 @(private = "file")
-close_conn :: proc(s: ^Server, epfd, fd: linux.Fd) {
-	_ = linux.epoll_ctl(epfd, .DEL, fd, nil)
+close_conn :: proc(w: ^Worker, fd: linux.Fd) {
+	_ = linux.epoll_ctl(w.epfd, .DEL, fd, nil)
 	linux.close(fd)
 	idx := int(fd)
-	if idx < len(s.conns) && s.conns[idx] != nil {
-		s.conns[idx].len = 0 // keep the buffer allocated for reuse
+	if idx < len(w.conns) && w.conns[idx] != nil {
+		w.conns[idx].len = 0 // keep the buffer allocated for reuse
 	}
 }
