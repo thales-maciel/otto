@@ -83,11 +83,19 @@ make verify       # build the model, check 0 FP/FN against the contest truth
 make bench        # search-latency microbenchmark
 make up           # build + run the full stack (nginx + 2 api) via docker compose
 make k6           # run the contest k6 load test against :9999
+make bench-vm     # run the whole load test inside an isolated banger microVM
 ```
 
 The reference dataset (`resources/references.json.gz`, ~50 MB) is **not** vendored;
 `make data` fetches it. The upstream contest repo lives in `rinha-de-backend-2026/`
 (git-ignored) and is used as the local benchmark harness.
+
+`make bench-vm` builds and load-tests the stack inside a throwaway
+[banger](https://banger.dev) Firecracker microVM (2 vCPU / 8 GB, mimicking the
+grading Mac Mini) so nothing touches host Docker, ports, or network state, and
+tears it down afterwards (`KEEP=1` keeps it). Measured there:
+**p99 1.93 ms, 0 FP / 0 FN / 0 errors, final_score 5715 / 6000** under the
+enforced 1.0 CPU / 350 MB budget.
 
 ## Submission
 

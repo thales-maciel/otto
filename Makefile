@@ -10,7 +10,7 @@ REFS_JSON   := /tmp/otto-references.json
 MODEL       := /tmp/otto-model.bin
 UPSTREAM    := https://github.com/zanfranceschi/rinha-de-backend-2026/raw/main/resources/references.json.gz
 
-.PHONY: test build server tools preprocess data verify bench smoke image up down k6 clean fmt
+.PHONY: test build server tools preprocess data verify bench smoke image up down k6 bench-vm clean fmt
 
 ## run unit + property tests
 test:
@@ -74,6 +74,10 @@ down:
 ## run the contest k6 load test against the running stack (port 9999)
 k6:
 	cd $(RINHA) && k6 run test/test.js
+
+## run the full load test inside an isolated banger microVM (no host pollution)
+bench-vm:
+	./scripts/bench-vm.sh
 
 clean:
 	rm -rf bin
